@@ -96,58 +96,63 @@ export function getToolCallIds(msg) {
   return ids;
 }
 
-// Check if user message has tool_result for given ids (OpenAI format: role=tool, Claude format: tool_result in content)
-export function hasToolResults(msg, toolCallIds) {
-  if (!msg || !toolCallIds.length) return false;
-
-  // OpenAI format: role = "tool" with tool_call_id
-  if (msg.role === "tool" && msg.tool_call_id) {
-    return toolCallIds.includes(msg.tool_call_id);
-  }
-
-  // Claude format: tool_result blocks in user message content
+// Get tool_call ids answered by a message (OpenAI role:"tool" or Claude tool_result blocks in user content)
+function getRespondedToolIds(msg) {
+  if (!msg) return [];
+  if (msg.role === "tool" && msg.tool_call_id) return [msg.tool_call_id];
   if (msg.role === "user" && Array.isArray(msg.content)) {
-    for (const block of msg.content) {
-      if (block.type === "tool_result" && toolCallIds.includes(block.tool_use_id)) {
-        return true;
-      }
-    }
+    return msg.content
+      .filter((block) => block?.type === "tool_result" && block.tool_use_id)
+      .map((block) => block.tool_use_id);
   }
-
-  return false;
+  return [];
 }
 
-// Fix missing tool responses - insert empty tool_result if assistant has tool_use but next message has no tool_result
+// Fix missing tool responses - OpenAI rejects assistant tool_calls unless every
+// call id is answered by an immediately following tool message. Insert empty
+// role:"tool" responses for every unanswered call, covering both trailing
+// assistant tool_calls (last message, e.g. trimmed history) and partial
+// parallel results (only some ids answered).
 export function fixMissingToolResponses(body) {
   if (!body.messages || !Array.isArray(body.messages)) return body;
 
   const newMessages = [];
+  let i = 0;
 
-  for (let i = 0; i < body.messages.length; i++) {
+  while (i < body.messages.length) {
     const msg = body.messages[i];
-    const nextMsg = body.messages[i + 1];
 
     newMessages.push(msg);
 
-    // Check if this is assistant with tool_calls/tool_use
     const toolCallIds = getToolCallIds(msg);
-    if (toolCallIds.length === 0) continue;
+    if (toolCallIds.length === 0) {
+      i++;
+      continue;
+    }
 
-    // Check if next message has tool_result
-    if (nextMsg && !hasToolResults(nextMsg, toolCallIds)) {
-      // Insert tool responses for each tool_call
-      for (const id of toolCallIds) {
-        // OpenAI format: role = "tool"
-        newMessages.push({
-          role: "tool",
-          tool_call_id: id,
-          content: ""
-        });
+    // Collect ids answered by the contiguous run of tool-result messages that
+    // immediately follows this assistant message (results kept verbatim).
+    const respondedIds = new Set();
+    let j = i + 1;
+    while (j < body.messages.length) {
+      const answered = getRespondedToolIds(body.messages[j]);
+      if (answered.length === 0) break;
+      for (const id of answered) respondedIds.add(id);
+      newMessages.push(body.messages[j]);
+      j++;
+    }
+
+    // Insert empty response for every unanswered call, after the results run
+    // (or at end of history for a trailing assistant tool_calls message).
+    for (const id of toolCallIds) {
+      if (!respondedIds.has(id)) {
+        newMessages.push({ role: "tool", tool_call_id: id, content: "" });
       }
     }
+
+    i = j;
   }
 
   body.messages = newMessages;
   return body;
 }
-
