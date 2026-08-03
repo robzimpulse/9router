@@ -6,7 +6,9 @@ services:
     container_name: 9router-local
     restart: always
     ports:
-      - "20128:20128"
+      # Loopback-only bind: with DOCKER_LOCAL_TRUST the app treats private-range
+      # peers (Docker bridge gateway) as local, so LAN clients must stay out.
+      - "127.0.0.1:20128:20128"
     volumes:
       - ~/DockerSharedFile/9router:/app/data
       - ~/DockerSharedFile/9router/app_logs:/app/logs
@@ -19,6 +21,9 @@ services:
       NODE_ENV: production
 #      ENABLE_REQUEST_LOGS: "true"
       HEADROOM_URL: http://headroom:8787
+      # Docker port-forwarding breaks loopback detection; trust bridge-gateway
+      # peers as local so host browsers can use local-only routes (headroom proxy).
+      DOCKER_LOCAL_TRUST: "true"
     depends_on:
       - headroom
 
@@ -27,4 +32,5 @@ services:
     container_name: headroom
     restart: always
     ports:
-      - "8787:8787"
+      # Headroom has no auth of its own; keep it host-only like the app.
+      - "127.0.0.1:8787:8787"
