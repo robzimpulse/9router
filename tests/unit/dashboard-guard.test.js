@@ -277,3 +277,91 @@ describe("dashboard guard helpers", () => {
     expect(__test__.extractApiKey(apiRequest)).toBe("header-key");
   });
 });
+
+describe("dashboard guard Docker local trust", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.getSettings.mockResolvedValue({ requireLogin: true });
+    mocks.validateApiKey.mockResolvedValue(false);
+    mocks.getConsistentMachineId.mockResolvedValue("cli-token");
+    mocks.verifyDashboardAuthToken.mockResolvedValue(false);
+    vi.unstubAllEnvs();
+  });
+
+  it("rejects private-range peer without DOCKER_LOCAL_TRUST even when authenticated", async () => {
+    mocks.verifyDashboardAuthToken.mockResolvedValue(true);
+
+    const response = await proxy(request("/api/headroom/proxy/dashboard", {
+      host: "localhost:20128",
+      "x-9r-real-ip": "172.18.0.1",
+      origin: "http://localhost:20128",
+    }));
+
+    expect(response.status).toBe(403);
+    expect(response.body.error).toBe("Local only: CLI token required");
+  });
+
+  it("allows private-range peer when DOCKER_LOCAL_TRUST is enabled and authenticated", async () => {
+    vi.stubEnv("DOCKER_LOCAL_TRUST", "true");
+    mocks.verifyDashboardAuthToken.mockResolvedValue(true);
+
+    const response = await proxy(request("/api/headroom/proxy/dashboard", {
+      host: "localhost:20128",
+      "x-9r-real-ip": "172.18.0.1",
+      origin: "http://localhost:20128",
+    }));
+
+    expect(response).toBe(mocks.nextResponse);
+  });
+
+  it("accepts IPv4-mapped private-range peer when DOCKER_LOCAL_TRUST is enabled", async () => {
+    vi.stubEnv("DOCKER_LOCAL_TRUST", "1");
+    mocks.verifyDashboardAuthToken.mockResolvedValue(true);
+
+    const response = await proxy(request("/api/headroom/proxy/dashboard", {
+      host: "localhost:20128",
+      "x-9r-real-ip": "::ffff:172.18.0.1",
+      origin: "http://localhost:20128",
+    }));
+
+    expect(response).toBe(mocks.nextResponse);
+  });
+
+  it("still rejects private-range peer when DOCKER_LOCAL_TRUST enabled but unauthenticated", async () => {
+    vi.stubEnv("DOCKER_LOCAL_TRUST", "true");
+
+    const response = await proxy(request("/api/headroom/proxy/dashboard", {
+      host: "localhost:20128",
+      "x-9r-real-ip": "172.18.0.1",
+      origin: "http://localhost:20128",
+    }));
+
+    expect(response.status).toBe(403);
+  });
+
+  it("still rejects public-range peer when DOCKER_LOCAL_TRUST enabled", async () => {
+    vi.stubEnv("DOCKER_LOCAL_TRUST", "true");
+    mocks.verifyDashboardAuthToken.mockResolvedValue(true);
+
+    const response = await proxy(request("/api/headroom/proxy/dashboard", {
+      host: "localhost:20128",
+      "x-9r-real-ip": "8.8.8.8",
+      origin: "http://localhost:20128",
+    }));
+
+    expect(response.status).toBe(403);
+  });
+
+  it("still blocks non-loopback Origin when DOCKER_LOCAL_TRUST enabled (CSRF)", async () => {
+    vi.stubEnv("DOCKER_LOCAL_TRUST", "true");
+    mocks.verifyDashboardAuthToken.mockResolvedValue(true);
+
+    const response = await proxy(request("/api/headroom/proxy/dashboard", {
+      host: "localhost:20128",
+      "x-9r-real-ip": "172.18.0.1",
+      origin: "http://evil.example.com",
+    }));
+
+    expect(response.status).toBe(403);
+  });
+});

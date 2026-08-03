@@ -1,3 +1,9 @@
+// Dashboard access guard: enforces auth + local-only gates on /api and
+// dashboard routes. Local-only routes (headroom proxy, MCP, tunnel controls,
+// CLI tools) accept a machineId-derived CLI token, or a loopback request with
+// a valid dashboard session. DOCKER_LOCAL_TRUST=true additionally treats
+// private-range peers (Docker bridge gateway) as local so host browsers work
+// through published ports; only enable it with loopback-only port binding.
 import { NextResponse } from "next/server";
 import { getSettings, validateApiKey } from "@/lib/localDb";
 import { getConsistentMachineId } from "@/shared/utils/machineId";
@@ -85,11 +91,25 @@ const LOCAL_ONLY_PATHS = [
 ];
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
+// RFC1918 private ranges, also matching the IPv4-mapped form (::ffff:a.b.c.d).
+const PRIVATE_IP_RE = /^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)/;
 
 function isLoopbackHostname(h) {
   if (!h) return false;
   const name = h.split(":")[0].replace(/^\[|\]$/g, "").toLowerCase();
   return LOOPBACK_HOSTS.has(name);
+}
+
+// Opt-in: Docker port forwarding makes every host request arrive from the
+// container bridge gateway (private range), never loopback. Treat private
+// peers as local only when the operator opted in AND bound ports to loopback.
+function isDockerLocalTrusted() {
+  const value = process.env.DOCKER_LOCAL_TRUST;
+  return value === "true" || value === "1";
+}
+
+function isPrivateIp(ip) {
+  return PRIVATE_IP_RE.test(ip.replace(/^::ffff:/, ""));
 }
 
 export function isLocalRequest(request) {
@@ -99,7 +119,7 @@ export function isLocalRequest(request) {
   // Trusted peer IP from TCP socket (custom-server.js); unspoofable. Primary anchor for "local".
   const realIp = request.headers.get("x-9r-real-ip");
   if (realIp) {
-    if (!isLoopbackHostname(realIp)) return false;
+    if (!isLoopbackHostname(realIp) && !(isDockerLocalTrusted() && isPrivateIp(realIp))) return false;
   } else if (!isLoopbackHostname(request.headers.get("host"))) {
     // Fallback for bare server.js (dev) without custom-server: legacy Host-based check.
     return false;
