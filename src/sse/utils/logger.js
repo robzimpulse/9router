@@ -94,9 +94,13 @@ export function error(tag, message, data) {
   }
 }
 
-export function request(method, path, extra) {
+export function request(method, path, extra, tag) {
   const dataStr = extra ? ` ${formatData(extra)}` : "";
-  console.log(`\x1b[36m[${formatTime()}] 📥 ${method} ${path}${dataStr}\x1b[0m`);
+  if (tag) {
+    console.log(`[${formatTime()}] ${tag} 📥 ${method} ${path}${dataStr}`);
+  } else {
+    console.log(`\x1b[36m[${formatTime()}] 📥 ${method} ${path}${dataStr}\x1b[0m`);
+  }
 }
 
 export function response(status, duration, extra) {
