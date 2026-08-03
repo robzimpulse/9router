@@ -112,7 +112,9 @@ function getRespondedToolIds(msg) {
 // call id is answered by an immediately following tool message. Insert empty
 // role:"tool" responses for every unanswered call, covering both trailing
 // assistant tool_calls (last message, e.g. trimmed history) and partial
-// parallel results (only some ids answered).
+// parallel results (only some ids answered). When a tool response exists LATER
+// in the history (separated by an interleaved message), relocate it next to its
+// assistant message instead of inserting a duplicate placeholder.
 export function fixMissingToolResponses(body) {
   if (!body.messages || !Array.isArray(body.messages)) return body;
 
@@ -140,6 +142,23 @@ export function fixMissingToolResponses(body) {
       for (const id of answered) respondedIds.add(id);
       newMessages.push(body.messages[j]);
       j++;
+    }
+
+    // Relocate any tool responses for this assistant's calls that appear LATER
+    // in the history (separated by an interleaved non-tool message). Remove them
+    // from their original position and append them here, so each call_id is
+    // answered exactly once, immediately after the assistant message.
+    for (const id of toolCallIds) {
+      if (respondedIds.has(id)) continue;
+      for (let k = j; k < body.messages.length; k++) {
+        const answered = getRespondedToolIds(body.messages[k]);
+        if (answered.includes(id)) {
+          newMessages.push(body.messages[k]);
+          body.messages.splice(k, 1);
+          respondedIds.add(id);
+          break;
+        }
+      }
     }
 
     // Insert empty response for every unanswered call, after the results run

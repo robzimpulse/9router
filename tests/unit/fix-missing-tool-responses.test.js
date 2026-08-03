@@ -113,4 +113,58 @@ describe("fixMissingToolResponses", () => {
     fixMissingToolResponses(body);
     expect(body.messages).toEqual(before.messages);
   });
+
+  it("relocates a tool response separated by an interleaved developer message instead of duplicating it", () => {
+    const body = {
+      messages: [
+        { role: "user", content: "hi" },
+        assistant(["call_1"]),
+        { role: "developer", content: "context note" },
+        toolMessage("call_1"),
+      ],
+    };
+    fixMissingToolResponses(body);
+    expect(roles(body.messages)).toEqual(["user", "assistant", "tool", "developer"]);
+    expect(body.messages[2]).toEqual(toolMessage("call_1"));
+    expect(body.messages[3]).toEqual({ role: "developer", content: "context note" });
+  });
+
+  it("relocates partial parallel responses separated by an interleaved message without duplicating", () => {
+    const body = {
+      messages: [
+        { role: "user", content: "hi" },
+        assistant(["call_1", "call_2"]),
+        toolMessage("call_1"),
+        { role: "system", content: "note" },
+        toolMessage("call_2"),
+        { role: "user", content: "done" },
+      ],
+    };
+    fixMissingToolResponses(body);
+    expect(roles(body.messages)).toEqual(["user", "assistant", "tool", "tool", "system", "user"]);
+    expect(body.messages[2]).toEqual(toolMessage("call_1"));
+    expect(body.messages[3]).toEqual(toolMessage("call_2"));
+    expect(body.messages[4]).toEqual({ role: "system", content: "note" });
+    expect(body.messages[5]).toEqual({ role: "user", content: "done" });
+  });
+
+  it("does not relocate tool responses belonging to a LATER assistant message", () => {
+    const body = {
+      messages: [
+        { role: "user", content: "hi" },
+        assistant(["call_1"]),
+        { role: "user", content: "next" },
+        assistant(["call_2"]),
+        toolMessage("call_2"),
+      ],
+    };
+    fixMissingToolResponses(body);
+    // call_1 has no response anywhere: empty placeholder appended right after it.
+    expect(body.messages[2]).toEqual({ role: "tool", tool_call_id: "call_1", content: "" });
+    // call_2's response stays with call_2's assistant message (indices shifted
+    // by the inserted placeholder for call_1).
+    expect(body.messages[5]).toEqual(toolMessage("call_2"));
+    // Nothing after the final tool response.
+    expect(body.messages[6]).toEqual(undefined);
+  });
 });

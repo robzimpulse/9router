@@ -41,6 +41,49 @@ describe("Codex CLI Responses → OpenAI", () => {
     // A bare file_id is not a valid image URL
     expect(img?.image_url?.url === "file-abc").toBe(false);
   });
+
+  // Interleaved developer/system message between a function_call and its
+  // function_call_output must NOT land between the assistant tool_calls message
+  // and the tool response — OpenAI Chat Completions rejects that ordering.
+  it("keeps tool response adjacent to assistant tool_calls when a developer message is interleaved", () => {
+    const out = R2O({
+      input: [
+        { type: "function_call", call_id: "call_1", name: "exec_command", arguments: "{}" },
+        { type: "message", id: "m1", role: "developer", content: [{ type: "input_text", text: "context note" }] },
+        { type: "function_call_output", call_id: "call_1", output: "result" },
+        { type: "message", role: "user", content: [{ type: "input_text", text: "Continue" }] },
+      ],
+    });
+    // Note: translateRequest → filterToOpenAIFormat normalizes developer→system.
+    expect(out.messages.map((m) => m.role)).toEqual(["assistant", "tool", "system", "user"]);
+    expect(out.messages[1]).toMatchObject({ role: "tool", tool_call_id: "call_1" });
+    // Developer message content preserved (converted to text blocks).
+    expect(out.messages[2]).toMatchObject({ role: "system" });
+  });
+
+  it("keeps tool response adjacent when a system message is interleaved", () => {
+    const out = R2O({
+      input: [
+        { type: "function_call", call_id: "call_1", name: "exec_command", arguments: "{}" },
+        { type: "message", id: "m1", role: "system", content: [{ type: "input_text", text: "rule" }] },
+        { type: "function_call_output", call_id: "call_1", output: "result" },
+      ],
+    });
+    expect(out.messages.map((m) => m.role)).toEqual(["assistant", "tool", "system"]);
+  });
+
+  it("does not reorder a normal developer message outside a tool call", () => {
+    const out = R2O({
+      input: [
+        { type: "message", id: "m1", role: "developer", content: [{ type: "input_text", text: "top" }] },
+        { type: "message", role: "user", content: [{ type: "input_text", text: "hi" }] },
+        { type: "function_call", call_id: "call_1", name: "f", arguments: "{}" },
+        { type: "function_call_output", call_id: "call_1", output: "ok" },
+      ],
+    });
+    // Note: translateRequest → filterToOpenAIFormat normalizes developer→system.
+    expect(out.messages.map((m) => m.role)).toEqual(["system", "user", "assistant", "tool"]);
+  });
 });
 
 describe("OpenAI → Codex Responses (reverse)", () => {

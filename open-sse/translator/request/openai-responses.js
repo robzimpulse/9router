@@ -32,6 +32,12 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
   let pendingToolResults = [];
   let pendingReasoning = "";
   let pendingReasoningEncrypted = "";
+  // Messages that arrived between a function_call and its function_call_output
+  // (e.g. an interleaved developer/system message). OpenAI Chat Completions
+  // requires tool results to IMMEDIATELY follow the assistant tool_calls
+  // message — any other role in between is rejected upstream. Buffer these and
+  // re-emit them right after the tool results run, keeping the pairing intact.
+  let pendingInterleaved = [];
   const additionalTools = [];
   const customToolNames = new Set();
 
@@ -64,6 +70,27 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
     const itemType = item.type || (item.role ? RESPONSES_ITEM.MESSAGE : null);
 
     if (itemType === RESPONSES_ITEM.MESSAGE) {
+      // Developer/system instruction that arrives between a function_call and
+      // its function_call_output: buffer it and re-emit AFTER the tool results
+      // (see pendingInterleaved comment). Flush position is preserved: the
+      // message keeps its original conversation slot relative to other turns.
+      if (currentAssistantMsg && (item.role === ROLE.DEVELOPER || item.role === ROLE.SYSTEM)) {
+        const content = Array.isArray(item.content)
+          ? item.content.map(c => {
+            if (c.type === RESPONSES_ITEM.INPUT_TEXT) return { type: OPENAI_BLOCK.TEXT, text: c.text };
+            if (c.type === RESPONSES_ITEM.OUTPUT_TEXT) return { type: OPENAI_BLOCK.TEXT, text: c.text };
+            if (c.type === RESPONSES_ITEM.INPUT_IMAGE) {
+              const url = c.image_url || c.file_id || "";
+              return { type: OPENAI_BLOCK.IMAGE_URL, image_url: { url, detail: c.detail || "auto" } };
+            }
+            return c;
+          })
+          : item.content;
+        pendingInterleaved.push({ role: item.role, content });
+        pendingReasoning = "";
+        pendingReasoningEncrypted = "";
+        continue;
+      }
       // Flush any pending assistant message with tool calls
       if (currentAssistantMsg) {
         result.messages.push(currentAssistantMsg);
@@ -75,6 +102,14 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
           result.messages.push(tr);
         }
         pendingToolResults = [];
+      }
+      // Re-emit buffered interleaved messages AFTER the tool results run, so a
+      // tool response always immediately follows its assistant tool_calls.
+      if (pendingInterleaved.length > 0) {
+        for (const im of pendingInterleaved) {
+          result.messages.push(im);
+        }
+        pendingInterleaved = [];
       }
 
       // Convert content: input_text → text, output_text → text, input_image → image_url
@@ -136,12 +171,21 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
         }
         pendingToolResults = [];
       }
-      // Add tool result immediately
+      // Add tool result immediately after the assistant tool_calls message, so
+      // OpenAI's adjacency requirement (tool messages must immediately follow
+      // the tool_calls message) is satisfied even before any downstream fixer.
       result.messages.push({
         role: ROLE.TOOL,
         tool_call_id: item.call_id,
         content: typeof item.output === "string" ? item.output : JSON.stringify(item.output)
       });
+      // Re-emit buffered interleaved messages AFTER the tool result.
+      if (pendingInterleaved.length > 0) {
+        for (const im of pendingInterleaved) {
+          result.messages.push(im);
+        }
+        pendingInterleaved = [];
+      }
     }
     else if (itemType === RESPONSES_ITEM.ADDITIONAL_TOOLS) {
       if (Array.isArray(item.tools)) additionalTools.push(...item.tools);
@@ -167,6 +211,11 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
   if (pendingToolResults.length > 0) {
     for (const tr of pendingToolResults) {
       result.messages.push(tr);
+    }
+  }
+  if (pendingInterleaved.length > 0) {
+    for (const im of pendingInterleaved) {
+      result.messages.push(im);
     }
   }
 
