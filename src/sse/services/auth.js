@@ -63,7 +63,13 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
     log.debug("AUTH", `${provider} | total connections: ${connections.length}, excludeIds: ${excludeSet.size > 0 ? [...excludeSet].join(",") : "none"}, model: ${model || "any"}`);
 
     if (connections.length === 0) {
-      log.warn("AUTH", `No credentials for ${provider}`);
+      // Distinguish "provider has no connections at all" from "all connections inactive"
+      let totalConnections = 0;
+      try {
+        const allConnections = await getProviderConnections({ provider: providerId });
+        totalConnections = allConnections.length;
+      } catch { /* logging must never break auth */ }
+      log.warn("AUTH", `No credentials for ${provider} (0/${totalConnections} active)`);
       return null;
     }
 
@@ -75,9 +81,13 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
     });
 
     log.debug("AUTH", `${provider} | available: ${availableConnections.length}/${connections.length}`);
+    let excludedCount = 0;
+    let lockedCount = 0;
     connections.forEach(c => {
       const excluded = excludeSet.has(c.id);
       const locked = isModelLockActive(c, model);
+      if (excluded) excludedCount++;
+      if (locked) lockedCount++;
       if (excluded || locked) {
         const lockUntil = getEarliestModelLockUntil(c);
         log.debug("AUTH", `  → ${c.id?.slice(0, 8)} | ${excluded ? "excluded" : ""} ${locked ? `modelLocked(${model}) until ${lockUntil}` : ""}`);
@@ -100,7 +110,7 @@ export async function getProviderCredentials(provider, excludeConnectionIds = nu
           lastErrorCode: earliestConn?.errorCode || null
         };
       }
-      log.warn("AUTH", `${provider} | all ${connections.length} accounts unavailable`);
+      log.warn("AUTH", `${provider} | all ${connections.length} accounts unavailable (${excludedCount} excluded, ${lockedCount} modelLocked)`);
       return null;
     }
 
