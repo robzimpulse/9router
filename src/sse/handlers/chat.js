@@ -200,7 +200,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
   // Create the request logger at entry (before auth) so auth failures still write 1_req_client.json
   let reqLogger = null;
   try {
-    const sourceFormat = clientRawRequest?.endpoint ? detectFormatByEndpoint(clientRawRequest.endpoint, body) : detectFormat(body);
+    const sourceFormat = clientRawRequest?.endpoint ? (detectFormatByEndpoint(clientRawRequest.endpoint, body) || detectFormat(body)) : detectFormat(body);
     reqLogger = await createRequestLogger(sourceFormat, getTargetFormat(provider), model);
     reqLogger.logClientRawRequest(clientRawRequest?.endpoint || "", clientRawRequest?.body || body, clientRawRequest?.headers || {});
   } catch { /* logging must never break a request */ }
