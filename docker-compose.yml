@@ -1,12 +1,15 @@
 services:
   9router:
-    image: decolua/9router:latest
-    container_name: 9router
+    build:
+      context: .
+    image: 9router:local
+    container_name: 9router-local
     restart: always
     ports:
-      - "20128:20128"
+      - "20129:20128"
     volumes:
-      - 9router-data:/app/data
+      - ~/DockerSharedFile/9router:/app/data
+      - ~/DockerSharedFile/9router/app_logs:/app/logs
     env_file:
       - .env
     environment:
@@ -14,6 +17,7 @@ services:
       PORT: "20128"
       HOSTNAME: "0.0.0.0"
       NODE_ENV: production
+      ENABLE_REQUEST_LOGS: "true"
       HEADROOM_URL: http://headroom:8787
     depends_on:
       - headroom
@@ -24,7 +28,3 @@ services:
     restart: always
     ports:
       - "8787:8787"
-
-volumes:
-  9router-data:
-    name: 9router-data
