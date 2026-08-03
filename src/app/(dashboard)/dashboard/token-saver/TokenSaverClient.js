@@ -20,6 +20,7 @@ export default function TokenSaverClient() {
     python: null,
     loading: true,
   });
+  const [compressStats, setCompressStats] = useState(null);
   const [showHeadroomInstallModal, setShowHeadroomInstallModal] =
     useState(false);
   const [headroomActionLoading, setHeadroomActionLoading] = useState(false);
@@ -126,6 +127,12 @@ export default function TokenSaverClient() {
   const refreshHeadroomStatus = useCallback(async () => {
     setHeadroomStatus((s) => ({ ...s, loading: true }));
     try {
+      try {
+        const statsRes = await fetch("/api/headroom/compress-stats");
+        if (statsRes.ok) setCompressStats(await statsRes.json());
+      } catch {
+        /* stats optional */
+      }
       const res = await fetch("/api/headroom/status", {
         headers: { "Cache-Control": "no-store" },
       });
@@ -804,6 +811,32 @@ export default function TokenSaverClient() {
             >
               Open Headroom Dashboard
             </a>
+          )}
+          {headroomRunning && compressStats && compressStats.compressions > 0 && (
+            <div className="rounded border border-border p-3 text-sm">
+              <p className="mb-2 font-medium">App-recorded compression</p>
+              <p className="text-text-muted">
+                {compressStats.compressions} reqs ·{" "}
+                {compressStats.tokensSaved.toLocaleString()} tokens saved (
+                {(compressStats.tokensBefore
+                  ? (compressStats.tokensSaved / compressStats.tokensBefore) * 100
+                  : 0
+                ).toFixed(1)}
+                %)
+              </p>
+              {compressStats.phantomSavings > 0 && (
+                <p className="text-xs text-warning">
+                  {compressStats.phantomSavings} reported token delta but body
+                  shrank &lt;5%
+                </p>
+              )}
+              {compressStats.last && (
+                <p className="mt-1 text-xs text-text-muted">
+                  last: {compressStats.last.tokensSaved.toLocaleString()} tokens
+                  @ {new Date(compressStats.last.ts).toLocaleTimeString()}
+                </p>
+              )}
+            </div>
           )}
           <div className="flex flex-col gap-1">
             <p className="text-sm font-medium">Proxy URL</p>

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getSettings } from "@/lib/localDb";
 import { DEFAULT_HEADROOM_URL } from "@/lib/headroom/detect";
+import { getCompressStats, flushAggregate } from "@/lib/headroom/compressStats";
 
 export const dynamic = "force-dynamic";
 
@@ -86,6 +87,32 @@ async function proxy(request, { params }) {
           status: response.status,
           headers,
         });
+      }
+    }
+
+    // Headroom's own dashboard renders only what /v1/compress persisted (i.e.
+    // nothing — the compress endpoint never records savings). Merge the app-side
+    // recorder totals into the lifetime block so the proxied dashboard reflects
+    // actual compression. Dollar values stay headroom's own (we don't price).
+    if (path.join("/") === "stats") {
+      const contentType = response.headers.get("content-type") || "";
+      if (contentType.includes("application/json")) {
+        headers.delete("content-length");
+        flushAggregate();
+        const appStats = getCompressStats();
+        if (appStats.compressions > 0) {
+          try {
+            const json = await response.json();
+            if (json.persistent_savings?.lifetime) {
+              json.persistent_savings.lifetime.requests = appStats.compressions;
+              json.persistent_savings.lifetime.tokens_saved = appStats.tokensSaved;
+              json.persistent_savings.lifetime.total_input_tokens = appStats.tokensBefore;
+            }
+            return new NextResponse(JSON.stringify(json), { status: response.status, headers });
+          } catch {
+            /* fall through to streaming body */
+          }
+        }
       }
     }
 
