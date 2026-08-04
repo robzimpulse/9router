@@ -36,8 +36,14 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
   // (e.g. an interleaved developer/system message). OpenAI Chat Completions
   // requires tool results to IMMEDIATELY follow the assistant tool_calls
   // message — any other role in between is rejected upstream. Buffer these and
-  // re-emit them right after the tool results run, keeping the pairing intact.
+  // re-emit them right after the LAST tool result of the batch, keeping the
+  // assistant→tool(s) adjacency intact (incl. parallel tool calls — a
+  // developer message interleaved BETWEEN parallel calls must not split them).
   let pendingInterleaved = [];
+  // How many function_call_output items remain for the current assistant
+  // message's tool_calls batch. Interleaved messages flush only after the
+  // LAST one, so parallel tool results stay adjacent to their tool_calls.
+  let pendingOutputsForAssistant = 0;
 
   const inputItems = normalizeResponsesInput(body.input);
   if (!inputItems) return body;
@@ -101,7 +107,8 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
         }
         pendingToolResults = [];
       }
-      // Re-emit buffered interleaved messages AFTER the tool results run, so a
+      // A new message (non-output) means the current tool batch is done:
+      // flush interleaved messages right after the tool results run, so a
       // tool response always immediately follows its assistant tool_calls.
       if (pendingInterleaved.length > 0) {
         for (const im of pendingInterleaved) {
@@ -109,6 +116,7 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
         }
         pendingInterleaved = [];
       }
+      pendingOutputsForAssistant = 0;
 
       // Convert content: input_text → text, output_text → text, input_image → image_url
       const content = Array.isArray(item.content)
@@ -156,6 +164,10 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
       // Flush assistant message first if exists
       if (currentAssistantMsg) {
         result.messages.push(currentAssistantMsg);
+        // Each function_call pushed one tool_calls entry; the matching
+        // outputs arrive next. Count them so interleaved messages flush
+        // only after the LAST output of this batch.
+        pendingOutputsForAssistant = currentAssistantMsg.tool_calls.length;
         currentAssistantMsg = null;
       }
       // Flush any pending tool results first
@@ -173,12 +185,14 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
         tool_call_id: item.call_id,
         content: typeof item.output === "string" ? item.output : JSON.stringify(item.output)
       });
-      // Re-emit buffered interleaved messages AFTER the tool result.
-      if (pendingInterleaved.length > 0) {
+      // Re-emit buffered interleaved messages only after the LAST tool result
+      // of the batch — flushing after the first would split parallel results.
+      if (pendingInterleaved.length > 0 && --pendingOutputsForAssistant <= 0) {
         for (const im of pendingInterleaved) {
           result.messages.push(im);
         }
         pendingInterleaved = [];
+        pendingOutputsForAssistant = 0;
       }
     }
     else if (itemType === RESPONSES_ITEM.REASONING) {
