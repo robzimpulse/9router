@@ -72,6 +72,28 @@ describe("Codex CLI Responses → OpenAI", () => {
     expect(out.messages.map((m) => m.role)).toEqual(["assistant", "tool", "system"]);
   });
 
+  // Live failure 2026-08-04: developer message interleaved BETWEEN parallel
+  // function_calls (not between call and output). The flush in the
+  // FUNCTION_CALL_OUTPUT branch re-emits pendingInterleaved after the FIRST
+  // tool result, splitting the parallel results: assistant → tool → system →
+  // tool. OpenAI rejects that with "insufficient tool messages following
+  // tool_calls message".
+  it("keeps BOTH parallel tool responses adjacent when a developer message is interleaved between the calls", () => {
+    const out = R2O({
+      input: [
+        { type: "function_call", call_id: "call_3c56408", name: "exec_command", arguments: "{}" },
+        { type: "function_call", call_id: "call_2a1f7b8", name: "exec_command", arguments: "{}" },
+        { type: "message", id: "m1", role: "developer", content: [{ type: "input_text", text: "interleaved note" }] },
+        { type: "function_call_output", call_id: "call_3c56408", output: "result a" },
+        { type: "function_call_output", call_id: "call_2a1f7b8", output: "result b" },
+      ],
+    });
+    expect(out.messages.map((m) => m.role)).toEqual(["assistant", "tool", "tool", "system"]);
+    expect(out.messages[1]).toMatchObject({ role: "tool", tool_call_id: "call_3c56408" });
+    expect(out.messages[2]).toMatchObject({ role: "tool", tool_call_id: "call_2a1f7b8" });
+    expect(out.messages[3]).toMatchObject({ role: "system" });
+  });
+
   it("does not reorder a normal developer message outside a tool call", () => {
     const out = R2O({
       input: [
