@@ -6,6 +6,7 @@ import { checkFallbackError, formatRetryAfter } from "./accountFallback.js";
 import { unavailableResponse } from "../utils/error.js";
 import { getCapabilitiesForModel } from "../providers/capabilities.js";
 import { extractTextContent } from "../translator/formats/gemini.js";
+import { estimateInputTokens } from "../utils/usageTracking.js";
 
 // Hard capabilities = input modalities; missing one drops request data (e.g. image
 // stripped). Must be prioritized. Soft (e.g. search) only degrades a feature.
@@ -622,4 +623,42 @@ export async function handleFusionChat({ body, models, handleSingleModel, log, c
   const judgeBody = appendUserTurn(body, buildJudgePrompt(answers));
   log.info("FUSION", `Judging ${answers.length} answers with ${judge}`);
   return handleSingleModel(judgeBody, judge);
+}
+
+// Preflight budget: input estimate + output allowance + safety buffer.
+export const COMBO_OUTPUT_ALLOWANCE = 16000;
+export const COMBO_CONTEXT_BUFFER = 4096;
+
+/**
+ * Skip combo members whose known context window is too small for the
+ * request (input estimate + output allowance + buffer). Members with
+ * unresolvable capabilities stay eligible. Never returns an empty list —
+ * if every known member is skipped, the original list is returned so
+ * existing fallback semantics handle the request.
+ *
+ * @param {string[]} models - combo member ids (provider/model)
+ * @param {object}   body   - request body (any chat format)
+ * @returns {string[]} filtered member list, non-empty
+ */
+export function filterModelsToContextWindow(models, body) {
+  if (!Array.isArray(models) || models.length === 0) return models;
+  const inputTokens = estimateInputTokens(body);
+  const budget = inputTokens + COMBO_OUTPUT_ALLOWANCE + COMBO_CONTEXT_BUFFER;
+
+  const kept = [];
+  for (const m of models) {
+    const slash = String(m).indexOf("/");
+    if (slash <= 0) { kept.push(m); continue; }          // bare id — can't resolve window
+    const provider = String(m).slice(0, slash);
+    const model = String(m).slice(slash + 1);
+    const caps = getCapabilitiesForModel(provider, model);
+    // NOTE: getCapabilitiesForModel always returns the 200K DEFAULT floor for
+    // unknown models — so a resolvable-but-unknown member is treated as a
+    // 200K-window member and can be skipped for large requests. Only bare ids
+    // (no '/') take the unconditional-keep path above.
+    if (typeof caps.contextWindow !== "number") { kept.push(m); continue; }
+    if (budget <= caps.contextWindow) kept.push(m);
+  }
+  // Never empty: fall back to original when nothing known fits.
+  return kept.length > 0 ? kept : models;
 }
