@@ -3,6 +3,7 @@
  * Converts streaming chunks from Chat Completions to Responses API events
  */
 import { register } from "../index.js";
+import { decodeNamespaceToolName } from "../namespaceTools.js";
 import { FORMATS } from "../formats.js";
 import { buildChunk } from "../concerns/chunk.js";
 import { buildUsage } from "../concerns/usage.js";
@@ -287,6 +288,7 @@ function emitToolCall(state, emit, tc) {
     state.funcItemAdded[tcIdx] = true;
     const custom = isCustomTool(state, state.funcNames[tcIdx]);
 
+    const splitName = decodeNamespaceToolName(state.funcNames[tcIdx] || "");
     emit("response.output_item.added", {
       type: "response.output_item.added",
       output_index: tcIdx,
@@ -295,7 +297,8 @@ function emitToolCall(state, emit, tc) {
         type: custom ? RESPONSES_ITEM.CUSTOM_TOOL_CALL : RESPONSES_ITEM.FUNCTION_CALL,
         ...(custom ? { input: "" } : { arguments: "" }),
         call_id: callId,
-        name: state.funcNames[tcIdx] || ""
+        name: splitName ? splitName.name : (state.funcNames[tcIdx] || ""),
+        ...(splitName ? { namespace: splitName.namespace } : {})
       }
     });
   }
@@ -348,6 +351,7 @@ function closeToolCall(state, emit, idx) {
       });
     }
 
+    const splitDone = decodeNamespaceToolName(state.funcNames[idx] || "");
     emit("response.output_item.done", {
       type: "response.output_item.done",
       output_index: parseInt(idx),
@@ -356,7 +360,8 @@ function closeToolCall(state, emit, idx) {
         type: custom ? RESPONSES_ITEM.CUSTOM_TOOL_CALL : RESPONSES_ITEM.FUNCTION_CALL,
         ...(custom ? { input: extractCustomToolInput(args) } : { arguments: args }),
         call_id: callId,
-        name: state.funcNames[idx] || ""
+        name: splitDone ? splitDone.name : (state.funcNames[idx] || ""),
+        ...(splitDone ? { namespace: splitDone.namespace } : {})
       }
     });
 
