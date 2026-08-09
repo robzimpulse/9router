@@ -53,8 +53,14 @@ function appendToOpenAIMessage(msg, prompt) {
   if (typeof msg.content === "string") {
     msg.content = `${msg.content}${SEP}${prompt}`;
   } else if (Array.isArray(msg.content)) {
-    // Responses-style array of parts {type:"input_text"|"text", text}
-    msg.content.push({ type: "input_text", text: prompt });
+    // Inject using the same part type the message already uses. By injection
+    // time the body is usually the translated Chat-Completions shape, where
+    // content blocks must be {type:"text"}; hardcoding "input_text" here made
+    // upstreams reject the body with "unknown variant `input_text`, expected
+    // `text`" (e.g. opencode-go/Console Go). Responses-shaped bodies keep
+    // their "input_text" parts unchanged.
+    const existing = msg.content.find((part) => typeof part?.type === "string");
+    msg.content.push({ type: existing ? existing.type : "text", text: prompt });
   } else {
     msg.content = prompt;
   }

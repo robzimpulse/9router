@@ -7,11 +7,45 @@
 import { register } from "../index.js";
 import { FORMATS } from "../formats.js";
 import { normalizeResponsesInput } from "../formats/responsesApi.js";
+import { encodeNamespaceToolName } from "../namespaceTools.js";
 import { ROLE, OPENAI_BLOCK, RESPONSES_ITEM } from "../schema/index.js";
 
 // Responses API enforces max 64 chars on call_id (#393)
 const MAX_CALL_ID_LEN = 64;
 const clampCallId = (id) => (typeof id === "string" && id.length > MAX_CALL_ID_LEN ? id.substring(0, MAX_CALL_ID_LEN) : id);
+
+
+/**
+ * Flatten Responses-API namespace tools into Chat-Completions function tools.
+ *
+ * Chat-Completions upstreams reject the Responses `{type:"namespace",...}`
+ * shape (they surface a single empty tool named after the namespace, so the
+ * model calls the namespace instead of the tool). Each nested tool becomes a
+ * flat function named `<namespace>__<tool>` (dots are rejected upstream,
+ * `__` is allowed); the response side decodes it back into namespace+name.
+ * @param {Array} tools - Responses API tools array
+ * @returns {Array} Chat-Completions tools array
+ */
+function flattenNamespaceTools(tools) {
+  const out = [];
+  for (const tool of tools) {
+    if (tool && tool.type === "namespace" && Array.isArray(tool.tools)) {
+      for (const sub of tool.tools) {
+        if (!sub || sub.type !== OPENAI_BLOCK.FUNCTION) continue;
+        out.push({
+          type: OPENAI_BLOCK.FUNCTION,
+          name: encodeNamespaceToolName(tool.name, sub.name),
+          description: String(sub.description || ""),
+          parameters: normalizeToolParameters(sub.parameters),
+          strict: sub.strict
+        });
+      }
+    } else {
+      out.push(tool);
+    }
+  }
+  return out;
+}
 
 /**
  * Convert OpenAI Responses API request to OpenAI Chat Completions format
@@ -153,7 +187,10 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
       }
       // Skip items with empty/missing name — Codex/OpenAI reject nameless tool calls (#444)
       if (!item.name || typeof item.name !== "string" || item.name.trim() === "") continue;
-      if (itemType === RESPONSES_ITEM.CUSTOM_TOOL_CALL) customToolNames.add(item.name);
+      // Flatten namespaced history calls to the provider-safe chat name so the
+      // upstream tool_calls name matches the flattened tool definition name.
+      const flatName = item.namespace ? encodeNamespaceToolName(item.namespace, item.name) : item.name;
+      if (itemType === RESPONSES_ITEM.CUSTOM_TOOL_CALL) customToolNames.add(flatName);
       const toolInput = itemType === RESPONSES_ITEM.CUSTOM_TOOL_CALL
         ? { input: typeof item.input === "string" ? item.input : JSON.stringify(item.input ?? "") }
         : item.arguments;
@@ -161,7 +198,7 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
         id: item.call_id,
         type: OPENAI_BLOCK.FUNCTION,
         function: {
-          name: item.name,
+          name: flatName,
           arguments: typeof toolInput === "string" ? toolInput : JSON.stringify(toolInput ?? {})
         }
       });
@@ -244,9 +281,26 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
   ];
   if (responseTools.length > 0) {
     result.tools = responseTools
-      .map(tool => {
+      .flatMap(tool => {
+        // Namespaced tool set (e.g. Codex `multi_agent_v1`, `mcp__*`): expand each
+        // nested function into a flat Chat-Completions tool with an encoded
+        // `<namespace>__<tool>` name (dots are rejected upstream, `__` is not).
+        // The response side decodes the name back into namespace + name.
+        if (tool.type === "namespace" && Array.isArray(tool.tools)) {
+          return tool.tools
+            .filter((sub) => sub && sub.type === OPENAI_BLOCK.FUNCTION && sub.name)
+            .map((sub) => ({
+              type: OPENAI_BLOCK.FUNCTION,
+              function: {
+                name: encodeNamespaceToolName(tool.name, sub.name),
+                description: String(sub.description || ""),
+                parameters: normalizeToolParameters(sub.parameters),
+                strict: sub.strict
+              }
+            }));
+        }
         // Already in Chat Completions format: { type: "function", function: { name, ... } }
-        if (tool.function) return tool;
+        if (tool.function) return [tool];
         // Responses API function/custom tool: { type, name, description, parameters|format }.
         // Chat Completions has no freeform custom-tool declaration, so expose custom
         // tools as functions with one raw `input` string while retaining their names
@@ -256,7 +310,7 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
         if (tool.type === "custom") {
           customToolNames.add(name);
           const formatHint = [tool.format?.syntax, tool.format?.definition].filter(Boolean).join("\n");
-          return {
+          return [{
             type: OPENAI_BLOCK.FUNCTION,
             function: {
               name,
@@ -273,11 +327,11 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
                 additionalProperties: false
               }
             }
-          };
+          }];
         }
         // Responses API function tool: { type: "function", name, description, parameters }
         // Only convert when a non-empty name is present; skip hosted tools without one.
-        return {
+        return [{
           type: OPENAI_BLOCK.FUNCTION,
           function: {
             name,
@@ -285,7 +339,7 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
             parameters: normalizeToolParameters(tool.parameters),
             strict: tool.strict
           }
-        };
+        }];
       })
       .filter(Boolean);
   }
