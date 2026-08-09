@@ -316,7 +316,6 @@ export function filterModelsToContextWindow(models, body) {
   const budget = inputTokens + COMBO_OUTPUT_ALLOWANCE + COMBO_CONTEXT_BUFFER;
 
   const kept = [];
-  let anyKnown = false;
   for (const m of models) {
     const slash = String(m).indexOf("/");
     if (slash <= 0) { kept.push(m); continue; }          // bare id — can't resolve window
@@ -328,7 +327,6 @@ export function filterModelsToContextWindow(models, body) {
     // 200K-window member and can be skipped for large requests. Only bare ids
     // (no '/') take the unconditional-keep path above.
     if (typeof caps.contextWindow !== "number") { kept.push(m); continue; }
-    anyKnown = true;
     if (budget <= caps.contextWindow) kept.push(m);
   }
   // Never empty: fall back to original when nothing known fits.
