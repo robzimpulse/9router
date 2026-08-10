@@ -17,7 +17,7 @@ import { resolveCursorModels } from "open-sse/services/cursorModels.js";
 import { resolveZedModels } from "open-sse/shared/zedAuth.js";
 import { updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
-import { capabilitiesFromServiceKind, getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
+import { capabilitiesFromServiceKind, getCapabilitiesForModel, aggregateComboCapabilities } from "open-sse/providers/capabilities.js";
 import { toCodexModelsResponse } from "@/lib/codexModels";
 
 // Per-provider live model resolvers. Each receives a connection record and
@@ -293,6 +293,9 @@ export async function buildModelsList(kindFilter, options = {}) {
 
   const models = [];
 
+  // Combo name -> its member ids, for nested-combo capability resolution.
+  const comboByName = Object.fromEntries(combos.map((c) => [c.name, c.models || []]));
+
   // Combos first (filtered by kind). Web combos expose `kind` so AI knows search vs fetch.
   for (const combo of combos) {
     if (!comboMatchesKinds(combo, kindFilter)) continue;
@@ -304,6 +307,18 @@ export async function buildModelsList(kindFilter, options = {}) {
     if (combo.kind === "webSearch" || combo.kind === "webFetch") {
       entry.kind = combo.kind;
     }
+    // Conservative min-member window/caps. Fail closed -> combo keeps no capabilities.
+    const caps = aggregateComboCapabilities(combo.models, {
+      comboLookup: comboByName,
+      resolveCapabilities: (m) => {
+        const slash = String(m).indexOf("/");
+        if (slash <= 0) return null;                 // bare id (no provider) — can't resolve confidently
+        const provider = String(m).slice(0, slash);
+        const model = String(m).slice(slash + 1);
+        return model ? getCapabilitiesForModel(provider, model) : null;
+      },
+    });
+    if (caps) entry.capabilities = caps;
     models.push(entry);
   }
 
