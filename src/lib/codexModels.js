@@ -44,8 +44,14 @@ export function toCodexModelsResponse(data) {
       truncation_policy: { mode: "bytes", limit: 10000 },
       supports_parallel_tool_calls: true,
       experimental_supported_tools: [],
-      context_window: m.capabilities?.contextWindow || 200000,
-      max_context_window: m.capabilities?.contextWindow || 200000,
+      // Advertise a conservative fraction of the model's real window so the
+      // Codex client compacts BEFORE its own tokenizer estimate diverges from
+      // the upstream count (observed: client trigger at 950k estimate while
+      // DeepSeek counted 1,172,429 — over the 1,048,576 hard limit). 0.8× keeps
+      // client trigger ≈ 760k estimate → ~938k real (client divergence ≤1.234×),
+      // under the limit and before the proxy guard's 700k estimated budget.
+      context_window: Math.floor((m.capabilities?.contextWindow || 200000) * 0.8),
+      max_context_window: Math.floor((m.capabilities?.contextWindow || 200000) * 0.8),
       supports_search_tool: !!m.capabilities?.search,
       supports_image_detail_original: !!m.capabilities?.vision,
     })),
