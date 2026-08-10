@@ -27,6 +27,7 @@ import { compressWithHeadroom, formatHeadroomLog, formatHeadroomSizeLog, isHeadr
 import { recordCompress } from "@/lib/headroom/compressStats.js";
 import { compressWithPxpipe } from "../rtk/pxpipe.js";
 import { getCapabilitiesForModel } from "../providers/capabilities.js";
+import { clampBodyToContext } from "../services/contextGuard.js";
 import { stripUnsupportedModalities } from "../translator/concerns/modality.js";
 import { prefetchRemoteImages } from "../translator/concerns/prefetch.js";
 import { resolveSessionId } from "../utils/sessionManager.js";
@@ -286,6 +287,30 @@ export async function handleChatCore({ body, modelInfo, credentials, log, onCred
   }
 
   if (xf.length && log?.line) log.line(reqTag, "⚙", xf.join(" · "));
+
+  // Context-window guard (defense in depth): Codex clients decide when to
+  // compact from their own tokenizer estimate, which can diverge from the
+  // upstream tokenizer (observed: deepseek-v4-flash client trigger at 950k
+  // tokens while DeepSeek counted the same transcript at 1,066,810 — over the
+  // 1,048,576 hard limit). Before dispatch, clamp the outbound payload to the
+  // model's context budget so the upstream can never reject with a
+  // context-length 400. Non-chat bodies and under-budget payloads pass through.
+  try {
+    const guardResult = clampBodyToContext(translatedBody, getCapabilitiesForModel(provider, model));
+    if (guardResult.trimmed) {
+      log?.warn?.("CTXGUARD", `clamped ${guardResult.dropped} msg(s): est ${guardResult.beforeTokens} → ${guardResult.afterTokens} tokens (budget ${guardResult.budget})`);
+      translatedBody = guardResult.body;
+    }
+    // The `_compact` marker is proxy-internal: only CodexExecutor consumes it
+    // (to append /compact to the upstream URL). Never leak it to chat
+    // upstreams like opencode-go, which would forward the full un-compacted
+    // context and hit the model's context-length limit.
+    if (provider !== "codex" && translatedBody && translatedBody._compact) {
+      delete translatedBody._compact;
+    }
+  } catch (e) {
+    log?.warn?.("CTXGUARD", `guard skipped: ${e.message}`);
+  }
 
   // Pin cache breakpoints to the final body — every saver above can reshape
   // system/tools/messages, and a stale anchor costs a full prefix rewrite.
