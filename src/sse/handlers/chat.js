@@ -20,8 +20,11 @@ import { handleBypassRequest } from "open-sse/utils/bypassHandler.js";
 import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
 import { detectFormatByEndpoint } from "open-sse/translator/formats.js";
 import * as log from "../utils/logger.js";
+import { createRequestLogger } from "open-sse/utils/requestLogger.js";
+import { resolveSessionId } from "open-sse/utils/sessionManager.js";
 import { updateProviderCredentials, checkAndRefreshToken } from "../services/tokenRefresh.js";
 import { getProjectIdForConnection } from "open-sse/services/projectId.js";
+import { detectFormat, getTargetFormat } from "open-sse/services/provider.js";
 
 /**
  * Handle chat completion request
@@ -34,6 +37,7 @@ export async function handleChat(request, clientRawRequest = null) {
     body = await request.json();
   } catch {
     log.warn("CHAT", "Invalid JSON body");
+    log.request("POST", new URL(request.url).pathname, "model: ? (invalid JSON)");
     return errorResponse(HTTP_STATUS.BAD_REQUEST, "Invalid JSON body");
   }
 
@@ -46,6 +50,14 @@ export async function handleChat(request, clientRawRequest = null) {
       headers: Object.fromEntries(request.headers.entries())
     };
   }
+  // Entry line — before auth so failed requests are visible; tag correlates with chatCore's ▶ line
+  let reqTag = "";
+  try {
+    reqTag = log.tagForSession(resolveSessionId({ headers: clientRawRequest.headers, body, connectionId: null }));
+  } catch { /* logging must never break a request */ }
+  const msgCount = body.messages?.length ?? (body.input ? "input" : "?");
+  log.request("POST", clientRawRequest.endpoint, `model: ${body.model ?? "?"} · ${body.stream ? "STREAM" : "JSON"} · ${msgCount} MSG`, reqTag);
+
   const modelStr = body.model;
 
   // Request summary is emitted as the unified "▶" line in chatCore (has fmt/thinking/account)
@@ -107,7 +119,7 @@ export async function handleChat(request, clientRawRequest = null) {
             const { tools, tool_choice, ...cleanBody } = clientRawRequest.body || {};
             cleanRawReq = { ...clientRawRequest, body: cleanBody };
           }
-          return handleSingleModelChat(b, m, cleanRawReq, request, apiKey);
+          return handleSingleModelChat(b, m, cleanRawReq, request, apiKey, reqTag);
         },
         log,
         comboName: modelStr,
@@ -142,7 +154,7 @@ export async function handleChat(request, clientRawRequest = null) {
       body,
       models: soloAugmented,
       handleSingleModel: withCapacityAdapterStripping(
-        (b, m) => handleSingleModelChat(b, m, clientRawRequest, request, apiKey),
+        (b, m) => handleSingleModelChat(b, m, clientRawRequest, request, apiKey, reqTag),
         adapterAdded
       ),
       log,
@@ -151,13 +163,13 @@ export async function handleChat(request, clientRawRequest = null) {
     });
   }
 
-  return handleSingleModelChat(body, modelStr, clientRawRequest, request, apiKey);
+  return handleSingleModelChat(body, modelStr, clientRawRequest, request, apiKey, reqTag);
 }
 
 /**
  * Handle single model chat request
  */
-async function handleSingleModelChat(body, modelStr, clientRawRequest = null, request = null, apiKey = null) {
+async function handleSingleModelChat(body, modelStr, clientRawRequest = null, request = null, apiKey = null, reqTag = "") {
   const modelInfo = await getModelInfo(modelStr);
 
   // If provider is null, this might be a combo name - check and handle
@@ -184,7 +196,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
               const { tools, tool_choice, ...cleanBody } = clientRawRequest.body || {};
               cleanRawReq = { ...clientRawRequest, body: cleanBody };
             }
-            return handleSingleModelChat(b, m, cleanRawReq, request, apiKey);
+            return handleSingleModelChat(b, m, cleanRawReq, request, apiKey, reqTag);
           },
           log,
           comboName: modelStr,
@@ -199,7 +211,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         body,
         models: augmentedModels,
         handleSingleModel: withCapacityAdapterStripping(
-          (b, m) => handleSingleModelChat(b, m, clientRawRequest, request, apiKey),
+          (b, m) => handleSingleModelChat(b, m, clientRawRequest, request, apiKey, reqTag),
           adapterAdded
         ),
         log,
@@ -213,6 +225,14 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
   }
 
   const { provider, model } = modelInfo;
+
+  // Create the request logger at entry (before auth) so auth failures still write 1_req_client.json
+  let reqLogger = null;
+  try {
+    const sourceFormat = clientRawRequest?.endpoint ? (detectFormatByEndpoint(clientRawRequest.endpoint, body) || detectFormat(body)) : detectFormat(body);
+    reqLogger = await createRequestLogger(sourceFormat, getTargetFormat(provider), model);
+    reqLogger.logClientRawRequest(clientRawRequest?.endpoint || "", clientRawRequest?.body || body, clientRawRequest?.headers || {});
+  } catch { /* logging must never break a request */ }
 
   // Routing shown in the unified "▶" line (client model → provider/model)
 
@@ -236,10 +256,18 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         return unavailableResponse(status, `[${provider}/${model}] ${errorMsg}`, credentials.retryAfter, credentials.retryAfterHuman);
       }
       if (excludeConnectionIds.size === 0) {
-        log.warn("AUTH", `No active credentials for provider: ${provider}`);
+        let totalConnections = 0;
+        try {
+          const { getProviderConnections } = await import("@/lib/db/repos/connectionsRepo.js");
+          const all = await getProviderConnections({ provider });
+          totalConnections = all.length;
+        } catch { /* logging must never break a request */ }
+        log.warn("AUTH", `No active credentials for provider: ${provider} (0/${totalConnections} active)`);
+        reqLogger?.logError?.(new Error(`No active credentials for provider: ${provider}`), body);
         return errorResponse(HTTP_STATUS.NOT_FOUND, `No active credentials for provider: ${provider}`);
       }
-      log.warn("CHAT", "No more accounts available", { provider });
+      log.warn("CHAT", `No more accounts available (attempt ${excludeConnectionIds.size + 1}, ${excludeConnectionIds.size} excluded)`);
+      reqLogger?.logError?.(new Error(`All accounts unavailable after ${excludeConnectionIds.size} fallbacks`), body);
       return errorResponse(lastStatus || HTTP_STATUS.SERVICE_UNAVAILABLE, lastError || "All accounts unavailable");
     }
 
@@ -264,6 +292,8 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       modelInfo: { provider, model },
       credentials: refreshedCredentials,
       log,
+      reqTag,
+      reqLogger,
       clientRawRequest,
       connectionId: credentials.connectionId,
       userAgent,
