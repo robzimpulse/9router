@@ -1,3 +1,5 @@
+import { decodeNamespaceToolName } from "../translator/namespaceTools.js";
+
 /**
  * Responses API Transformer
  * Converts OpenAI Chat Completions SSE to Codex Responses API SSE format
@@ -44,6 +46,18 @@ export function createResponsesLogger(model, logsDir = null) {
       }
     }
   };
+}
+
+/**
+ * Split a flattened chat-completions tool name into Responses API namespace + name.
+ * Returns `{ name, namespace? }` — namespace omitted for plain (non-namespaced) tools.
+ * @param {string} name
+ * @returns {{name: string, namespace?: string}}
+ */
+function splitToolName(name) {
+  const decoded = decodeNamespaceToolName(name);
+  if (!decoded) return { name };
+  return { name: decoded.name, namespace: decoded.namespace };
 }
 
 /**
@@ -205,6 +219,7 @@ export function createResponsesApiTransformStream(logger = null) {
         arguments: args
       });
 
+      const splitDone = splitToolName(state.funcNames[idx] || "");
       emit(controller, "response.output_item.done", {
         type: "response.output_item.done",
         output_index: parseInt(idx),
@@ -213,7 +228,8 @@ export function createResponsesApiTransformStream(logger = null) {
           type: "function_call",
           arguments: args,
           call_id: callId,
-          name: state.funcNames[idx] || ""
+          name: splitDone.name,
+          ...(splitDone.namespace ? { namespace: splitDone.namespace } : {})
         }
       });
 
@@ -384,6 +400,7 @@ export function createResponsesApiTransformStream(logger = null) {
             if (!state.funcCallIds[tcIdx] && newCallId) {
               state.funcCallIds[tcIdx] = newCallId;
               
+              const split = splitToolName(state.funcNames[tcIdx] || "");
               emit(controller, "response.output_item.added", {
                 type: "response.output_item.added",
                 output_index: tcIdx,
@@ -392,7 +409,8 @@ export function createResponsesApiTransformStream(logger = null) {
                   type: "function_call",
                   arguments: "",
                   call_id: newCallId,
-                  name: state.funcNames[tcIdx] || ""
+                  name: split.name,
+                  ...(split.namespace ? { namespace: split.namespace } : {})
                 }
               });
             }
