@@ -83,10 +83,13 @@ describe("context guard in chatCore", () => {
       stream: true,
     };
     const outbound = await runChat(body);
-    expect(Array.isArray(outbound.messages)).toBe(true);
-    const dropped = outbound.messages.length;
+    // opencode-go routes Responses-format bodies through its /v1/responses
+    // transport (master's format-aware routing), so the clamp operates on
+    // `input` items rather than a translated `messages` array.
+    expect(Array.isArray(outbound.input)).toBe(true);
+    const dropped = outbound.input.length;
     expect(dropped).toBeLessThan(2);
-    const lastContent = outbound.messages.at(-1).content;
+    const lastContent = outbound.input.at(-1).content;
     const lastText = Array.isArray(lastContent)
       ? lastContent.map((p) => p.text || "").join("")
       : lastContent;
