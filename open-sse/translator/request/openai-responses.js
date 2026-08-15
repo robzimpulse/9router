@@ -32,6 +32,18 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
   let pendingToolResults = [];
   let pendingReasoning = "";
   let pendingReasoningEncrypted = "";
+  // Messages that arrived between a function_call and its function_call_output
+  // (e.g. an interleaved developer/system message). OpenAI Chat Completions
+  // requires tool results to IMMEDIATELY follow the assistant tool_calls
+  // message — any other role in between is rejected upstream. Buffer these and
+  // re-emit them right after the LAST tool result of the batch, keeping the
+  // assistant→tool(s) adjacency intact (incl. parallel tool calls — a
+  // developer message interleaved BETWEEN parallel calls must not split them).
+  let pendingInterleaved = [];
+  // How many function_call_output items remain for the current assistant
+  // message's tool_calls batch. Interleaved messages flush only after the
+  // LAST one, so parallel tool results stay adjacent to their tool_calls.
+  let pendingOutputsForAssistant = 0;
   const additionalTools = [];
   const customToolNames = new Set();
 
@@ -64,6 +76,27 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
     const itemType = item.type || (item.role ? RESPONSES_ITEM.MESSAGE : null);
 
     if (itemType === RESPONSES_ITEM.MESSAGE) {
+      // Developer/system instruction that arrives between a function_call and
+      // its function_call_output: buffer it and re-emit AFTER the tool results
+      // (see pendingInterleaved comment). Flush position is preserved: the
+      // message keeps its original conversation slot relative to other turns.
+      if (currentAssistantMsg && (item.role === ROLE.DEVELOPER || item.role === ROLE.SYSTEM)) {
+        const content = Array.isArray(item.content)
+          ? item.content.map(c => {
+            if (c.type === RESPONSES_ITEM.INPUT_TEXT) return { type: OPENAI_BLOCK.TEXT, text: c.text };
+            if (c.type === RESPONSES_ITEM.OUTPUT_TEXT) return { type: OPENAI_BLOCK.TEXT, text: c.text };
+            if (c.type === RESPONSES_ITEM.INPUT_IMAGE) {
+              const url = c.image_url || c.file_id || "";
+              return { type: OPENAI_BLOCK.IMAGE_URL, image_url: { url, detail: c.detail || "auto" } };
+            }
+            return c;
+          })
+          : item.content;
+        pendingInterleaved.push({ role: item.role, content });
+        pendingReasoning = "";
+        pendingReasoningEncrypted = "";
+        continue;
+      }
       // Flush any pending assistant message with tool calls
       if (currentAssistantMsg) {
         result.messages.push(currentAssistantMsg);
@@ -76,6 +109,16 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
         }
         pendingToolResults = [];
       }
+      // A new message (non-output) means the current tool batch is done:
+      // flush interleaved messages right after the tool results run, so a
+      // tool response always immediately follows its assistant tool_calls.
+      if (pendingInterleaved.length > 0) {
+        for (const im of pendingInterleaved) {
+          result.messages.push(im);
+        }
+        pendingInterleaved = [];
+      }
+      pendingOutputsForAssistant = 0;
 
       // Convert content: input_text → text, output_text → text, input_image → image_url
       const content = Array.isArray(item.content)
@@ -127,6 +170,10 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
       // Flush assistant message first if exists
       if (currentAssistantMsg) {
         result.messages.push(currentAssistantMsg);
+        // Each function_call pushed one tool_calls entry; the matching
+        // outputs arrive next. Count them so interleaved messages flush
+        // only after the LAST output of this batch.
+        pendingOutputsForAssistant = currentAssistantMsg.tool_calls.length;
         currentAssistantMsg = null;
       }
       // Flush any pending tool results first
@@ -136,12 +183,23 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
         }
         pendingToolResults = [];
       }
-      // Add tool result immediately
+      // Add tool result immediately after the assistant tool_calls message, so
+      // OpenAI's adjacency requirement (tool messages must immediately follow
+      // the tool_calls message) is satisfied even before any downstream fixer.
       result.messages.push({
         role: ROLE.TOOL,
         tool_call_id: item.call_id,
         content: typeof item.output === "string" ? item.output : JSON.stringify(item.output)
       });
+      // Re-emit buffered interleaved messages only after the LAST tool result
+      // of the batch — flushing after the first would split parallel results.
+      if (pendingInterleaved.length > 0 && --pendingOutputsForAssistant <= 0) {
+        for (const im of pendingInterleaved) {
+          result.messages.push(im);
+        }
+        pendingInterleaved = [];
+        pendingOutputsForAssistant = 0;
+      }
     }
     else if (itemType === RESPONSES_ITEM.ADDITIONAL_TOOLS) {
       if (Array.isArray(item.tools)) additionalTools.push(...item.tools);
@@ -167,6 +225,11 @@ export function openaiResponsesToOpenAIRequest(model, body, stream, credentials)
   if (pendingToolResults.length > 0) {
     for (const tr of pendingToolResults) {
       result.messages.push(tr);
+    }
+  }
+  if (pendingInterleaved.length > 0) {
+    for (const im of pendingInterleaved) {
+      result.messages.push(im);
     }
   }
 
