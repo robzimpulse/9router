@@ -1,3 +1,9 @@
+// Dashboard access guard: enforces auth + local-only gates on /api and
+// dashboard routes. Local-only routes (headroom proxy, MCP, tunnel controls,
+// CLI tools) accept a machineId-derived CLI token, or a loopback request with
+// a valid dashboard session. DOCKER_LOCAL_TRUST=true additionally treats
+// private-range peers (Docker bridge gateway) as local so host browsers work
+// through published ports; only enable it with loopback-only port binding.
 import { NextResponse } from "next/server";
 import { getSettings, validateApiKey } from "@/lib/localDb";
 import { getConsistentMachineId } from "@/shared/utils/machineId";
@@ -87,6 +93,8 @@ const LOCAL_ONLY_PATHS = [
 ];
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "::1"]);
+// RFC1918 private ranges, also matching the IPv4-mapped form (::ffff:a.b.c.d).
+const PRIVATE_IP_RE = /^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)/;
 
 // Accepts a Host header, a URL hostname or a raw socket address. Splitting on the first
 // colon only works for IPv4 and would reduce every IPv6 form to "", so a dual-stack
@@ -105,9 +113,29 @@ function isLoopbackHostname(h) {
   return LOOPBACK_HOSTS.has(name);
 }
 
+// Opt-in: Docker port forwarding makes every host request arrive from the
+// container bridge gateway (private range), never loopback. Treat private
+// peers as local only when the operator opted in AND bound ports to loopback.
+function isDockerLocalTrusted() {
+  const value = process.env.DOCKER_LOCAL_TRUST;
+  return value === "true" || value === "1";
+}
+
+function isPrivateIp(ip) {
+  return PRIVATE_IP_RE.test(ip.replace(/^::ffff:/, ""));
+}
+
+// x-9r-real-ip is only trustworthy when the per-process peer token proves it
+// was stamped from the TCP socket (custom-server.js). Without that proof the
+// header is attacker-supplied input (GHSA-pjm4-8fpg-f9p6).
 function isLoopbackPeer(request) {
   if (hasTrustedPeerHeaders(request)) {
-    return isLoopbackHostname(request.headers.get("x-9r-real-ip"));
+    const realIp = request.headers.get("x-9r-real-ip");
+    if (isLoopbackHostname(realIp)) return true;
+    // Docker bridge gateway peers (private range) count as local only under
+    // the opt-in flag; loopback-only port binding is still required by the
+    // operator per DOCKER.md.
+    return isDockerLocalTrusted() && isPrivateIp(realIp);
   }
   // Bare `next dev` forks its server, so the wrapper never loads and no peer address
   // reaches us. Host is spoofable, so this stays confined to development.

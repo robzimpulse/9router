@@ -92,6 +92,32 @@ In the dashboard, open `Endpoint` → `Token Saver` → `Headroom`, confirm the 
 
 If Headroom runs on the Docker host instead of as a sidecar, use `http://host.docker.internal:8787` on macOS/Windows. On Linux, add `--add-host=host.docker.internal:host-gateway` or the equivalent compose `extra_hosts` entry.
 
+## Local-only routes in Docker
+
+Local-only routes (`/api/headroom/proxy/*`, `/api/mcp/*`, tunnel controls,
+CLI tools) normally require the request to arrive from a loopback socket. In a
+container, requests through a published port always arrive from the Docker
+bridge gateway IP, never loopback, so the app cannot tell a host browser from a
+remote client — `http://localhost:20128/api/headroom/proxy/dashboard` returns
+`403 {"error":"Local only: CLI token required"}` even while logged in.
+
+To make local-only routes work for host browsers, set `DOCKER_LOCAL_TRUST=true`
+**and** bind ports to loopback only:
+
+```yaml
+services:
+  9router:
+    ports:
+      - "127.0.0.1:20128:20128"
+    environment:
+      DOCKER_LOCAL_TRUST: "true"
+```
+
+The loopback-only bind is what keeps LAN clients out; `DOCKER_LOCAL_TRUST`
+alone (e.g. `0.0.0.0:20128:20128`) would let any LAN client pass the
+local-only gate. Without the flag, use the CLI token (`x-9r-cli-token`) or
+open the Headroom dashboard directly on its own published port.
+
 ## Update to latest
 
 ```bash
