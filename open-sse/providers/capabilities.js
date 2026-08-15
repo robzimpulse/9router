@@ -352,3 +352,57 @@ export function getCapabilitiesForModel(provider, model) {
   // 4. Floor
   return { ...DEFAULT_CAPABILITIES };
 }
+
+/**
+ * Conservative combo capability aggregation — a combo advertises the
+ * INTERSECTION of member booleans and the MINIMUM of member limits
+ * (contextWindow / maxOutput), because any member may serve a request.
+ * Fail closed: any unresolvable leaf, empty combo, or cycle -> null.
+ *
+ * @param {string[]} models - combo member ids (may reference nested combos)
+ * @param {object}   [opts]
+ * @param {object}   [opts.comboLookup]        - name -> models[] for nested combos
+ * @param {Function} [opts.resolveCapabilities] - (memberId) => caps object | null
+ * @returns {object|null} aggregated capabilities, or null if not fully resolvable
+ */
+export function aggregateComboCapabilities(models, { comboLookup = {}, resolveCapabilities = () => null } = {}) {
+  if (!Array.isArray(models) || models.length === 0) return null;
+
+  const flatten = (members, stack = new Set()) => {
+    const leaves = [];
+    for (const member of members) {
+      const nested = comboLookup[member];
+      if (!nested) {
+        leaves.push(member);
+        continue;
+      }
+      if (!Array.isArray(nested) || nested.length === 0 || stack.has(member)) return null;
+      const next = new Set(stack);
+      next.add(member);
+      const resolvedNested = flatten(nested, next);
+      if (!resolvedNested) return null;
+      leaves.push(...resolvedNested);
+    }
+    return leaves;
+  };
+
+  const leaves = flatten(models);
+  if (!leaves) return null;
+
+  const resolved = leaves.map(resolveCapabilities);
+  if (resolved.some((caps) => !caps || typeof caps !== "object")) return null;
+
+  const aggregate = {};
+  for (const field of ["vision", "pdf", "audioInput", "videoInput", "imageOutput", "audioOutput", "search", "tools", "reasoning"]) {
+    const values = resolved.map((caps) => caps[field]);
+    if (values.every((v) => v === undefined)) continue;
+    if (!values.every((v) => typeof v === "boolean")) return null;
+    aggregate[field] = values.every(Boolean);
+  }
+  for (const field of ["contextWindow", "maxOutput"]) {
+    const values = resolved.map((caps) => caps[field]);
+    if (values.some((v) => v === undefined || v === null)) return null;
+    aggregate[field] = Math.min(...values);
+  }
+  return aggregate;
+}

@@ -34,15 +34,17 @@ describe("toCodexModelsResponse", () => {
 
   it("maps capabilities into Codex model fields", () => {
     const [m] = toCodexModelsResponse(openaiList).models;
-    expect(m.context_window).toBe(1000000);
-    expect(m.max_context_window).toBe(1000000);
+    // Advertised window is a conservative 80% of the real window so the client
+    // compacts before its tokenizer estimate diverges from the upstream count.
+    expect(m.context_window).toBe(800000);
+    expect(m.max_context_window).toBe(800000);
     expect(m.supports_search_tool).toBe(false);
     expect(m.supports_image_detail_original).toBe(true);
   });
 
   it("defaults context window when capabilities are absent", () => {
     const [m] = toCodexModelsResponse(openaiList).models.slice(1);
-    expect(m.context_window).toBe(200000);
+    expect(m.context_window).toBe(160000);
     expect(m.supports_search_tool).toBe(false);
   });
 });
